@@ -58,11 +58,11 @@ sealed public interface ConnectionMessage {
     record AuthenticateRequest(
             String requestId,
             String token,
-            String uniqueId
+            @Nullable String uniqueId
     ) implements Incoming {
         public static final String COMMAND = "auth";
 
-        public AuthenticateRequest(@Nullable String requestId, String token, String uniqueId) {
+        public AuthenticateRequest(@Nullable String requestId, String token, @Nullable String uniqueId) {
             this.requestId = requestId == null ? UUID.randomUUID().toString() : requestId;
             this.token = token;
             this.uniqueId = uniqueId;

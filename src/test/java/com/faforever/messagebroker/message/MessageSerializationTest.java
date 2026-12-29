@@ -307,6 +307,19 @@ public class MessageSerializationTest {
     }
 
     @Test
+    void testAuthenticateRequestWithoutUniqueIdDeserialization() {
+        ProtocolMessage.Incoming message = jsonMapper.readValue("""
+                                                                {
+                                                                    "command": "auth",
+                                                                    "request_id": "12345",
+                                                                    "token": "jwt-token-xyz"
+                                                                }
+                                                                """, ProtocolMessage.Incoming.class);
+
+        assertEquals(new ConnectionMessage.AuthenticateRequest("12345", "jwt-token-xyz", null), message);
+    }
+
+    @Test
     void testAuthenticateRequestWithoutRequestIdDeserialization() {
         ProtocolMessage.Incoming message = jsonMapper.readValue("""
                                                                 {

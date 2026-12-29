@@ -117,10 +117,14 @@ microservices:
 - **Connection Handshake & Lifecycle**:
     1. `ask_session` (`ConnectionMessage.SessionRequest`): Client sends `user_agent` and `version`, receives a generated
        `session` ID (`ConnectionMessage.SessionResponse`).
-    2. `auth` (`ConnectionMessage.AuthenticateRequest`): Client submits a JWT `token` and `unique_id`. The token is
-       verified against the Hydra JWKS, must contain the `lobby` scope (`scp` claim), and its subject is used as the
-       `playerId`. If the policy server is enabled, the session ID, player ID and unique ID are posted to its `/verify`
-       endpoint (failures are logged and do not block login). On failure, or if the session is already authenticated,
+    2. `auth` (`ConnectionMessage.AuthenticateRequest`): Client submits a JWT `token` and an optional `unique_id`.
+       The token is verified against the Hydra JWKS, must contain the `lobby` scope (`scp` claim), and its subject is
+       used as the `playerId`. If the policy server is enabled, the session ID, player ID and unique ID are posted to its `/verify`
+       endpoint (failures are logged and do not block login). Without a `unique_id` (missing, `null` or blank) nothing is
+       posted and the session is view-only: it receives everything other sessions do, such as the game list, but the
+       messages that lead into a game (`game_host`, `game_join`, `game_matchmaking`, `restore_game_session`,
+       `accept_party_invite` and all `GPG` messages) are rejected with a `failed_message`. To play, the client connects
+       again and authenticates with a `unique_id`. If the token is rejected, or if the session is already authenticated,
        the broker sends `authentication_failed` (`ConnectionMessage.LoginFailureResponse`) and closes the connection.
     3. `ping` / `pong`: The broker sends a `ping` to every authenticated session every `reference.faf.ping-interval`
        (default `1m`) and answers client `ping` messages with a `pong` carrying the same `request_id`.
@@ -137,7 +141,9 @@ microservices:
        `message.invalid` (message `Invalid message received`) for a message failing validation and `message.unknown`
        (message `Unknown message received`) for an unknown command. `errors` lists why the message was rejected: one
        entry per schema validation error, prefixed with the JSON Pointer of the offending value unless the error
-       concerns the message itself, or `Unknown command: <command>` for an unknown command:
+       concerns the message itself, or `Unknown command: <command>` for an unknown command.
+       `message.unique_id_required` (message `A unique_id is required to play`) rejects a message that leads into a game
+       on a view-only session:
        ```json
        {
          "command": "failed_message",

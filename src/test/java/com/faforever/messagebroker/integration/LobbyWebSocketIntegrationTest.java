@@ -112,6 +112,26 @@ class LobbyWebSocketIntegrationTest extends IntegrationTestBase {
     }
 
     @Test
+    void playMessageWithoutUniqueIdIsAnsweredWithFailedMessage() throws Exception {
+        try (LobbyTestClient client = connect()) {
+            client.send("""
+                        {"command": "auth", "request_id": "auth-1", "token": "%s"}""".formatted(
+                    accessToken(16, Set.of("lobby"))));
+            client.send("""
+                        {"command": "game_join", "request_id": "join-1", "uid": 1}""");
+
+            JSONAssert.assertEquals("""
+                                    {
+                                      "command": "failed_message",
+                                      "request_id": "join-1",
+                                      "message": "A unique_id is required to play",
+                                      "message_key": "message.unique_id_required",
+                                      "errors": ["Command requires logging in with a unique_id: game_join"]
+                                    }""", client.receive(), JSONCompareMode.NON_EXTENSIBLE);
+        }
+    }
+
+    @Test
     void validPassthroughMessageIsPublishedToSchemaRoute() throws Exception {
         String command = registerInboundSchema("game");
 

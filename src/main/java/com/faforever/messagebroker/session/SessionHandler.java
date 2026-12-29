@@ -5,6 +5,7 @@ import com.faforever.messagebroker.interceptor.cdi.MDCInterceptor;
 import com.faforever.messagebroker.interceptor.cdi.MDCPopulated;
 import com.faforever.messagebroker.message.MessageBroker;
 import com.faforever.messagebroker.message.client.ConnectionMessage;
+import com.faforever.messagebroker.message.client.FailedMessage;
 import com.faforever.messagebroker.message.client.PassthroughMessage;
 import com.faforever.messagebroker.message.client.ProtocolMessage;
 import com.faforever.messagebroker.message.service.InboundPassthroughMessage;
@@ -29,6 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -42,6 +45,10 @@ import java.util.concurrent.locks.ReentrantLock;
 public class SessionHandler {
 
     private static final UserAgent NO_USERAGENT = new UserAgent(null, null);
+
+    /// Accepting a party invite is included because the party owner can then put the player in a matchmaker queue.
+    private static final Set<String> PLAY_COMMANDS = Set.of("game_host", "game_join", "game_matchmaking",
+                                                            "restore_game_session", "accept_party_invite");
 
     private final MessageBroker messageBroker;
 
@@ -63,6 +70,7 @@ public class SessionHandler {
 
     private @Nullable LobbyConnection connection;
     private @Nullable Integer playerId;
+    private boolean viewOnly;
     private LongTaskTimer.@Nullable Sample connectionSample;
 
     public SessionHandler(MessageBroker messageBroker, FAFProperties fafProperties,
@@ -223,6 +231,10 @@ public class SessionHandler {
                 if (playerId == null) {
                     throw new IllegalStateException("No playerId set for session");
                 }
+                if (viewOnly && isPlayMessage(passthrough)) {
+                    rejectPlayMessage(passthrough);
+                    return;
+                }
                 long start = System.nanoTime();
                 try {
                     messageBroker.handleInboundMessage(new InboundPassthroughMessage(sessionId, playerId, passthrough));
@@ -231,6 +243,19 @@ public class SessionHandler {
                 }
             });
         }
+    }
+
+    private static boolean isPlayMessage(PassthroughMessage message) {
+        return switch (message) {
+            case PassthroughMessage.Lobby lobby -> PLAY_COMMANDS.contains(lobby.command());
+            case PassthroughMessage.GPG _ -> true;
+        };
+    }
+
+    private void rejectPlayMessage(PassthroughMessage message) {
+        LOG.info("Rejected {} from a session without a unique id", message.command());
+        send(new FailedMessage(message.requestId(), "A unique_id is required to play", "message.unique_id_required",
+                               List.of("Command requires logging in with a unique_id: " + message.command())));
     }
 
     private void handleConnectionMessage(ConnectionMessage.Incoming message) {
@@ -250,7 +275,7 @@ public class SessionHandler {
         }
     }
 
-    private void authenticate(String requestId, String token, String uniqueId) {
+    private void authenticate(String requestId, String token, @Nullable String uniqueId) {
         JsonWebToken jwt;
         try {
             jwt = jwtParser.parse(token);
@@ -267,7 +292,8 @@ public class SessionHandler {
         }
 
         int playerId = Integer.parseInt(jwt.getSubject());
-        if (usePolicyServer) {
+        boolean missingUniqueId = uniqueId == null || uniqueId.isBlank();
+        if (usePolicyServer && uniqueId != null && !missingUniqueId) {
             try {
                 policyClient.sendVerificationDetails(new PolicyContents(sessionId, playerId, uniqueId));
             } catch (RuntimeException e) {
@@ -289,6 +315,7 @@ public class SessionHandler {
 
             messageBroker.registerSession(playerId, this);
             this.playerId = playerId;
+            this.viewOnly = missingUniqueId;
             authenticatedLatch.countDown();
         } finally {
             authenticationLock.unlock();

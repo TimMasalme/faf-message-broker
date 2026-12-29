@@ -3,6 +3,7 @@ package com.faforever.messagebroker.session;
 import com.faforever.messagebroker.config.FAFProperties;
 import com.faforever.messagebroker.message.MessageBroker;
 import com.faforever.messagebroker.message.client.ConnectionMessage;
+import com.faforever.messagebroker.message.client.FailedMessage;
 import com.faforever.messagebroker.message.client.PassthroughMessage;
 import com.faforever.messagebroker.message.client.ProtocolMessage;
 import com.faforever.messagebroker.message.service.InboundPassthroughMessage;
@@ -32,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -182,11 +184,139 @@ class SessionHandlerTest {
         when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
         when(jwtParser.parse("")).thenReturn(jsonWebToken);
 
-        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", ""));
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", "uid"));
 
         assertEquals(playerId, sessionHandler.playerId());
-        verify(policyClient).sendVerificationDetails(new PolicyContents(sessionHandler.sessionId(), playerId, ""));
+        verify(policyClient).sendVerificationDetails(new PolicyContents(sessionHandler.sessionId(), playerId, "uid"));
         verify(messageBroker).registerSession(playerId, sessionHandler);
+    }
+
+    @Test
+    @TestConfigProperty(key = "faf.use-policy-server", value = "true")
+    void testAuthenticateRequestWithoutUniqueId() throws ParseException {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", null));
+
+        assertEquals(playerId, sessionHandler.playerId());
+        verifyNoInteractions(policyClient);
+        verify(messageBroker).registerSession(playerId, sessionHandler);
+    }
+
+    @Test
+    @TestConfigProperty(key = "faf.use-policy-server", value = "true")
+    void testBlankUniqueIdCountsAsMissing() throws Exception {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", " "));
+        sessionHandler.accept(createPassthroughMessage(Map.of("command", new StringNode("game_join"),
+                                                              "request_id", new StringNode("play-1"))));
+
+        assertEquals(new FailedMessage("play-1", "A unique_id is required to play", "message.unique_id_required",
+                                       List.of("Command requires logging in with a unique_id: game_join")),
+                     connection.waitForNextMessage());
+        verifyNoInteractions(policyClient);
+        verify(messageBroker, never()).handleInboundMessage(any(InboundPassthroughMessage.class));
+    }
+
+    @Test
+    void testPlayMessagesRejectedWithoutUniqueId() throws Exception {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", null));
+        for (String command : List.of("game_host", "game_join", "game_matchmaking", "restore_game_session",
+                                      "accept_party_invite")) {
+            sessionHandler.accept(createPassthroughMessage(Map.of("command", new StringNode(command),
+                                                                  "request_id", new StringNode("play-1"))));
+
+            assertEquals(new FailedMessage("play-1", "A unique_id is required to play", "message.unique_id_required",
+                                           List.of("Command requires logging in with a unique_id: " + command)),
+                         connection.waitForNextMessage());
+        }
+        verify(messageBroker, never()).handleInboundMessage(any(InboundPassthroughMessage.class));
+    }
+
+    @Test
+    void testGameMessageRejectedWithoutUniqueId() throws Exception {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", null));
+        sessionHandler.accept(createPassthroughMessage(Map.of("command", new StringNode("GameState"),
+                                                              "target", new StringNode("game"))));
+
+        assertEquals(new FailedMessage("", "A unique_id is required to play", "message.unique_id_required",
+                                       List.of("Command requires logging in with a unique_id: GameState")),
+                     connection.waitForNextMessage());
+        verify(messageBroker, never()).handleInboundMessage(any(InboundPassthroughMessage.class));
+    }
+
+    @Test
+    void testPlayMessageQueuedBeforeAuthRejectedWithoutUniqueId() throws Exception {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(createPassthroughMessage(Map.of("command", new StringNode("game_join"),
+                                                              "request_id", new StringNode("play-1"))));
+        executors.inbound().awaitTaskStarted();
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", null));
+
+        assertEquals(new FailedMessage("play-1", "A unique_id is required to play", "message.unique_id_required",
+                                       List.of("Command requires logging in with a unique_id: game_join")),
+                     connection.waitForNextMessage());
+        verify(messageBroker, never()).handleInboundMessage(any(InboundPassthroughMessage.class));
+    }
+
+    @Test
+    void testOtherMessageForwardedWithoutUniqueId() throws Exception {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", null));
+
+        PassthroughMessage message = createPassthroughMessage(Map.of("command", new StringNode("matchmaker_info")));
+        sessionHandler.accept(message);
+        executors.inbound().awaitTaskCompleted();
+        verify(messageBroker).handleInboundMessage(
+                new InboundPassthroughMessage(sessionHandler.sessionId(), playerId, message));
+    }
+
+    @Test
+    void testPlayMessageForwardedWithUniqueId() throws Exception {
+        int playerId = 1;
+        JsonWebToken jsonWebToken = mock();
+        when(jsonWebToken.getSubject()).thenReturn(Integer.toString(playerId));
+        when(jsonWebToken.claim("scp")).thenReturn(Optional.of("lobby"));
+        when(jwtParser.parse("")).thenReturn(jsonWebToken);
+
+        sessionHandler.accept(new ConnectionMessage.AuthenticateRequest("", "", "uid"));
+
+        PassthroughMessage message = createPassthroughMessage(Map.of("command", new StringNode("game_join")));
+        sessionHandler.accept(message);
+        executors.inbound().awaitTaskCompleted();
+        verify(messageBroker).handleInboundMessage(
+                new InboundPassthroughMessage(sessionHandler.sessionId(), playerId, message));
     }
 
     @Test
